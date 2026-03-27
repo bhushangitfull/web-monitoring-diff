@@ -40,10 +40,17 @@ logger = logging.getLogger(__name__)
 # Track errors with Sentry.io. It will automatically detect the `SENTRY_DSN`
 # environment variable. If not set, all its methods will operate conveniently
 # as no-ops.
-sentry_sdk.init(ignore_errors=[KeyboardInterrupt])
+def debug_sentry(event, hint):
+    import json
+    print("=== SENTRY WOULD CAPTURE ===")
+    print(json.dumps(event.get('exception'), indent=2))
+    print("============================")
+    return None  # returning None means don't actually send
+
+sentry_sdk.init(ignore_errors=[KeyboardInterrupt], before_send=debug_sentry)
 # Tornado logs any non-success response at ERROR level, which Sentry captures
 # by default. We don't really want those logs.
-sentry_sdk.integrations.logging.ignore_logger('tornado.access')
+sentry_sdk.integrations.logging.ignore_logger('tornado.access',)
 
 DIFFER_PARALLELISM = int(os.environ.get('DIFFER_PARALLELISM', 10))
 MAX_DIFFS_PER_WORKER = max(int(os.environ.get('MAX_DIFFS_PER_WORKER', 0)), 0)
@@ -63,6 +70,10 @@ DIFF_ROUTES = {
     "html_token": html_render_diff.html_diff_render,
 }
 
+def broken_differ(a_text, b_text):
+    raise RuntimeError("intentional 500 test")
+
+DIFF_ROUTES["test_500"] = broken_differ
 # Optional, experimental diffs.
 try:
     from ..experimental import htmltreediff
@@ -208,7 +219,25 @@ class DiffServer(tornado.web.Application):
         differs = self.settings.get('diff_executor')
         if differs:
             if immediate:
-                # NOTE: this might be fragile since we are grabbing a private
+                # NOTE: this might be frf isinstance(actual_error, tornado.web.HTTPError) and response['code'] >= 500:
+        #     with sentry_sdk.new_scope() as scope:
+        #         # TODO: this breadcrumb should happen at the start of the
+        #         # request handler, but we need to test and make sure crumbs are
+        #         # properly attached to *this* HTTP request and don't bleed over
+        #         # to others, since Sentry's special support for Tornado has
+        #         # been dropped.
+        #         scope.clear_breadcrumbs()
+        #         headers = dict(self.request.headers)
+        #         if 'Authorization' in headers:
+        #             headers['Authorization'] = '[removed]'
+        #         scope.add_breadcrumb(category='request', data={
+        #             'url': self.request.full_url(),
+        #             'method': self.request.method,
+        #             'headers': headers,
+        #         })
+        #         scope.add_breadcrumb(category='response', data=response)
+        #         scope.level = 'info'
+        #         scope.capture_exception(actual_error)agile since we are grabbing a private
                 # attribute. One alternative is to use psutil to find all child
                 # pids and indiscriminately kill them, but that has its own
                 # issues.
@@ -421,15 +450,15 @@ class DiffHandler(BaseHandler):
                                       'Upstream content too big',
                                       extra={'url': url,
                                              'max_size': client.max_body_size})
-                elif (error.errno == pycurl.E_COULDNT_RESOLVE_PROXY
-                      or error.errno == pycurl.E_COULDNT_CONNECT
-                      or error.errno == 8  # E_WEIRD_SERVER_REPLY
-                      or error.errno == pycurl.E_REMOTE_ACCESS_DENIED
-                      or error.errno == pycurl.E_HTTP2):
-                    raise PublicError(502,
-                                      f'Could not fetch "{url}": {error}',
-                                      'Could not fetch upstream content',
-                                      extra={'url': url, 'cause': str(error)})
+                # elif (error.errno == pycurl.E_COULDNT_RESOLVE_PROXY
+                #       or error.errno == pycurl.E_COULDNT_CONNECT
+                #       or error.errno == 8  # E_WEIRD_SERVER_REPLY
+                #       or error.errno == pycurl.E_REMOTE_ACCESS_DENIED
+                #       or error.errno == pycurl.E_HTTP2):
+                #     raise PublicError(502,
+                #                       f'Could not fetch "{url}": {error}',
+                #                       'Could not fetch upstream content',
+                #                       extra={'url': url, 'cause': str(error)})
                 elif error.errno == pycurl.E_OPERATION_TIMEDOUT:
                     raise PublicError(504,
                                       f'Timed out while fetching "{url}"',
@@ -567,25 +596,25 @@ class DiffHandler(BaseHandler):
         # by Sentry by default, but we do want to track unexpected, server-side
         # issues. (Usually a non-HTTPError will have been raised in this case,
         # but PublicError can be used for special status codes.)
-        if isinstance(actual_error, tornado.web.HTTPError) and response['code'] >= 500:
-            with sentry_sdk.new_scope() as scope:
-                # TODO: this breadcrumb should happen at the start of the
-                # request handler, but we need to test and make sure crumbs are
-                # properly attached to *this* HTTP request and don't bleed over
-                # to others, since Sentry's special support for Tornado has
-                # been dropped.
-                scope.clear_breadcrumbs()
-                headers = dict(self.request.headers)
-                if 'Authorization' in headers:
-                    headers['Authorization'] = '[removed]'
-                scope.add_breadcrumb(category='request', data={
-                    'url': self.request.full_url(),
-                    'method': self.request.method,
-                    'headers': headers,
-                })
-                scope.add_breadcrumb(category='response', data=response)
-                scope.level = 'info'
-                scope.capture_exception(actual_error)
+        # if isinstance(actual_error, tornado.web.HTTPError) and response['code'] >= 500:
+        #     with sentry_sdk.new_scope() as scope:
+        #         # TODO: this breadcrumb should happen at the start of the
+        #         # request handler, but we need to test and make sure crumbs are
+        #         # properly attached to *this* HTTP request and don't bleed over
+        #         # to others, since Sentry's special support for Tornado has
+        #         # been dropped.
+        #         scope.clear_breadcrumbs()
+        #         headers = dict(self.request.headers)
+        #         if 'Authorization' in headers:
+        #             headers['Authorization'] = '[removed]'
+        #         scope.add_breadcrumb(category='request', data={
+        #             'url': self.request.full_url(),
+        #             'method': self.request.method,
+        #             'headers': headers,
+        #         })
+        #         scope.add_breadcrumb(category='response', data=response)
+        #         scope.level = 'info'
+        #         scope.capture_exception(actual_error)
 
         # Fill in full info if configured to do so
         if self.settings.get('serve_traceback') and 'exc_info' in kwargs:
